@@ -243,7 +243,8 @@ def main():
         actor._forward = torch.compile(actor._forward, dynamic=False)
     gen = torch.Generator(device=dev).manual_seed(args.seed)
     ie = ImaginedEnv(dyn, head, Actuation(params_from_env(env), dev), task, rep, buf, args.policy_batch,
-                     scale_factor=scale_factor_at(env._tight_step), softness=args.softness, generator=gen)
+                     scale_factor=torch.tensor(scale_factor_at(env._tight_step), device=dev),
+                     softness=args.softness, generator=gen)
     critic = SMCriticWM(rep.feat_dim, obs_dims["target"], task.seq_len).to(dev)
     cfg = LearnerCfg(lr=args.lr, batch_size=args.policy_batch, horizon=args.horizon, reward_scale=task.dt)
     learner = ActorCriticLearner(actor, critic, ie, cfg, r_max)
@@ -319,7 +320,8 @@ def main():
             logs.update(wm_learner.update(buf, gen))
             t_wm += time.time() - t0
             t0 = time.time()
-            ie.scale_factor = scale_factor_at(env._tight_step)
+            # in place on a tensor: a new python float each update would recompile the reward graph
+            ie.scale_factor.fill_(scale_factor_at(env._tight_step))
             logs.update({f"policy/{k}": v for k, v in learner.update().items()})
             t_pol += time.time() - t0
             n_policy += 1
