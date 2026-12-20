@@ -183,6 +183,11 @@ def main():
     args = p.parse_args()
     dev = args.device
     torch.manual_seed(args.seed)
+    # one compiled graph per shape/grad mode (512 collect, 64 eval, policy batch, grad on/off):
+    # the default limit of 8 recompiles silently falls back to eager
+    for k in ("cache_size_limit", "recompile_limit", "accumulated_cache_size_limit"):
+        if hasattr(torch._dynamo.config, k):
+            setattr(torch._dynamo.config, k, 64)
     flags = {k: v for k, v in sorted(os.environ.items()) if k.startswith("MYOHAND_")}
     print("MYOHAND flags:", flags)
     assert os.environ.get("MYOHAND_OBS_PADF") == "1", "train with MYOHAND_OBS_PADF=1"
