@@ -630,7 +630,10 @@ class MyoHandPourEnv:
         qvel = wp.to_torch(self.data.qvel)
 
         n_reset = len(env_ids)
-        if os.environ.get("MYOHAND_RANDOM_START", "0") == "1":
+        if getattr(self, "start_frame_fn", None) is not None:
+            # SuperMimic runner: start frames chosen by the return-based reset sampler
+            seq_idx = self.start_frame_fn(n_reset).to(self.device).long()
+        elif os.environ.get("MYOHAND_RANDOM_START", "0") == "1":
             # PhysGraph randomStateInit: uniform random start frame of the same demo
             seq_idx = torch.floor(self.seq_len * 0.98 * torch.rand(n_reset, device=self.device)).long()
         else:

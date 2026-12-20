@@ -236,20 +236,47 @@ class MyoPourRep:
 
 
 # ---------------- model ----------------
+WARM_COUNT = 1e5  # sample count credited to stats loaded from a pre-D1 checkpoint (no count saved)
+
+
 class Normalizer(nn.Module):
-    """rsl_rl EmpiricalNormalization forward: (x - mean) / (std + eps)."""
+    """rsl_rl EmpiricalNormalization: (x - mean) / (std + eps). fit() sets the
+    stats from a dataset (offline B3); update() is the official running update
+    from each batch of collected data (D1)."""
 
     def __init__(self, dim, eps=1e-2):
         super().__init__()
         self.eps = eps
         self.register_buffer("mean", torch.zeros(dim))
         self.register_buffer("std", torch.ones(dim))
+        self.register_buffer("count", torch.zeros(()))
+
+    def _load_from_state_dict(self, state_dict, prefix, *args, **kwargs):
+        if prefix + "count" not in state_dict and prefix + "mean" in state_dict:
+            state_dict[prefix + "count"] = torch.tensor(WARM_COUNT)
+        super()._load_from_state_dict(state_dict, prefix, *args, **kwargs)
 
     @torch.no_grad()
     def fit(self, x):
         x = x.reshape(-1, x.shape[-1]).double()
         self.mean.copy_(x.mean(0).float())
         self.std.copy_(x.std(0, unbiased=False).float())
+        self.count.fill_(x.shape[0])
+
+    @torch.no_grad()
+    def update(self, x):
+        x = x.reshape(-1, x.shape[-1]).float()
+        n = x.shape[0]
+        if n == 0:
+            return
+        bm, bv = x.mean(0), x.var(0, unbiased=False)
+        c = self.count
+        tot = c + n
+        delta = bm - self.mean
+        var = (self.std ** 2 * c + bv * n + delta ** 2 * c * n / tot) / tot
+        self.mean += delta * n / tot
+        self.std.copy_(var.clamp(min=0).sqrt())
+        self.count.copy_(tot)
 
     def forward(self, x):
         return (x - self.mean) / (self.std + self.eps)
@@ -371,6 +398,7 @@ class ObsHead(nn.Module):
         self.u_normalizer = Normalizer(max(u_dim, 1))
         self.register_buffer("out_mean", torch.zeros(out_dim))
         self.register_buffer("out_std", torch.ones(out_dim))
+        self.out_norm = Normalizer(out_dim)  # running target stats (D1); out_mean/out_std mirror it
         self.mlp = build_mlp(rep.feat_dim + u_dim, hidden_dims, out_dim)
 
     @torch.no_grad()
@@ -381,6 +409,27 @@ class ObsHead(nn.Module):
         t = targets.reshape(-1, targets.shape[-1]).double()
         self.out_mean.copy_(t.mean(0).float())
         self.out_std.copy_(t.std(0, unbiased=False).float().clamp(min=1e-3))
+        self.out_norm.mean.copy_(self.out_mean)
+        self.out_norm.std.copy_(self.out_std)
+        self.out_norm.count.fill_(t.shape[0])
+
+    @torch.no_grad()
+    def update_stats(self, feats, targets, u=None):
+        """D1: running updates from collected data (feats of the state the
+        forces belong to, the action that produced it, the force targets)."""
+        self.in_normalizer.update(feats)
+        if self.u_dim:
+            self.u_normalizer.update(u)
+        self.out_norm.update(targets)
+        self.out_mean.copy_(self.out_norm.mean)
+        self.out_std.copy_(self.out_norm.std.clamp(min=1e-3))
+
+    def _load_from_state_dict(self, state_dict, prefix, *args, **kwargs):
+        if prefix + "out_norm.mean" not in state_dict and prefix + "out_mean" in state_dict:
+            state_dict[prefix + "out_norm.mean"] = state_dict[prefix + "out_mean"].clone()
+            state_dict[prefix + "out_norm.std"] = state_dict[prefix + "out_std"].clone()
+            state_dict[prefix + "out_norm.count"] = torch.tensor(WARM_COUNT)
+        super()._load_from_state_dict(state_dict, prefix, *args, **kwargs)
 
     def forward_norm(self, s, u=None):
         x = self.in_normalizer(self.rep.features(s))

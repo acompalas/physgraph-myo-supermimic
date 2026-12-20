@@ -42,7 +42,9 @@ class ImaginedEnv:
 
     # ---------- reset ----------
     def sample_start(self, B=None):
-        """(full (B,142), prev_full, frame (B,), tip20, pad20) from the buffer."""
+        """(full (B,142), prev_full, frame (B,), tip20, pad20, steps (B,)) from the
+        buffer. steps = steps since the episode's reset (logged as "steps" by the
+        D1 runner; with frame-0 starts it equals the frame)."""
         B = B or self.B
         buf = self.buf
         e, idx = buf.sample_indices(1, B, generator=self.gen)
@@ -57,13 +59,16 @@ class ImaginedEnv:
         z = torch.zeros(B, 20, device=full.device)
         tip = torch.where(has_prev[:, None], buf["next_tip_force"][e, j], z) if "next_tip_force" in buf.schema else z
         pad = torch.where(has_prev[:, None], buf["next_pad_force"][e, j], z) if "next_pad_force" in buf.schema else z
-        return full, prev, buf["frame"][e, i], tip, pad
+        frame = buf["frame"][e, i]
+        steps = buf["steps"][e, i] if "steps" in buf.schema else frame
+        return full, prev, frame, tip, pad, steps
 
     def reset(self, start=None):
-        full, prev, frame, tip, pad = start if start is not None else self.sample_start()
+        full, prev, frame, tip, pad, *rest = start if start is not None else self.sample_start()
         self.full, self.prev_full = full.detach(), prev.detach()
         self.frame = frame.clone()
-        self.steps = frame.clone()  # steps since reset == frame (no random start)
+        # steps since reset (the env gates tracking failures on it); equals the frame without mid-clip starts
+        self.steps = (rest[0] if rest else frame).clone()
         self.s = self.rep.from_full(self.full)
         self.tip, self.pad = tip, pad
         self.k, self.k_prev = self.task.kin(self.full), self.task.kin(self.prev_full)
